@@ -1,6 +1,7 @@
 import makeWASocket, {
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   DisconnectReason,
   normalizeMessageContent,
 } from '@whiskeysockets/baileys';
@@ -390,11 +391,35 @@ export class WhatsAppClient {
     );
   }
 
+  // WA Web version. fetchLatestBaileysVersion() returns the repo's bundled
+  // constant, which WhatsApp started rejecting with statusCode=405 on
+  // 2026-11-30 (Baileys issue #2943). fetchLatestWaWebVersion() reads the
+  // live version from web.whatsapp.com. Cached for 6h so a reconnect loop
+  // does not fetch it every 3s; falls back to the bundled constant.
+  private static waVersionCache: { version: [number, number, number]; at: number } | null = null;
+
+  private static async resolveWaVersion(): Promise<[number, number, number]> {
+    const cached = WhatsAppClient.waVersionCache;
+    if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) return cached.version;
+    try {
+      const live = await fetchLatestWaWebVersion();
+      if (live.isLatest) {
+        WhatsAppClient.waVersionCache = { version: live.version as [number, number, number], at: Date.now() };
+        return live.version as [number, number, number];
+      }
+      log('warn', `fetchLatestWaWebVersion failed (${String((live as any).error ?? 'unknown')}); using bundled version`);
+    } catch (err) {
+      log('warn', `fetchLatestWaWebVersion threw (${String(err)}); using bundled version`);
+    }
+    const { version } = await fetchLatestBaileysVersion();
+    return version as [number, number, number];
+  }
+
   private async createSocket(): Promise<void> {
     const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
     this.saveCreds = saveCreds;
 
-    const { version } = await fetchLatestBaileysVersion();
+    const version = await WhatsAppClient.resolveWaVersion();
     log('info', `WA Web version: ${version.join('.')}`);
 
     this.sock = makeWASocket({
